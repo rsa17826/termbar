@@ -126,7 +126,24 @@ var (
 	// carry holds a trailing incomplete escape sequence from the previous
 	// filterDECSTBM call so sequences split across buffer boundaries are caught.
 	carry []byte
+	// savedAt is when the child saved the cursor without restoring it yet.
+	// The terminal has only one save slot, so drawing then would overwrite it.
+	savedAt time.Time
 )
+
+// saveHold limits how long a save that is never restored pauses the bar.
+const saveHold = 200 * time.Millisecond
+
+// trackCursorSave records whether b leaves a cursor save open.
+func trackCursorSave(b []byte) {
+	save := max(bytes.LastIndex(b, []byte("\033[s")), bytes.LastIndex(b, []byte("\0337")))
+	restore := max(bytes.LastIndex(b, []byte("\033[u")), bytes.LastIndex(b, []byte("\0338")))
+	if save > restore {
+		savedAt = time.Now()
+	} else if restore > save {
+		savedAt = time.Time{}
+	}
+}
 
 // ── Status bar ────────────────────────────────────────────────────────────────
 
@@ -147,7 +164,7 @@ func setScrollRegion(rows int) {
 // drawStatus saves cursor, jumps to the last row (outside the scroll region),
 // writes status, then restores cursor. Caller must hold mu.
 func drawStatus(rows int, status string) {
-	if inAltScreen {
+	if inAltScreen || time.Since(savedAt) < saveHold {
 		return
 	}
 	fmt.Fprintf(os.Stdout,
@@ -282,6 +299,7 @@ func writeOutput(b []byte, rows int) {
 	}
 
 	os.Stdout.Write(b)
+	trackCursorSave(b)
 
 	if hasReset || altExit {
 		setScrollRegion(rows)
